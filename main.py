@@ -1,8 +1,9 @@
 """
-Liquid Wave Breathing Music-Reactive Visualizer
-===============================================
-Captures live audio from microphone, extracts a liquid wave breathing level,
-enforces absolute silence gating (0% in silence), and punches to 100% (255) on claps.
+Music Activity Detector (MAD) & Liquid Wave Visualizer
+======================================================
+Captures live audio from microphone, runs adaptive Music Activity Detection (MAD)
+to keep the LED 100% OFF during room noise/silence, generates liquid wave breathing
+during active music, and punches to 100% (255) on claps and snares.
 """
 
 import sys
@@ -37,17 +38,17 @@ def create_wave_bar(level_0_to_255, bar_length=14):
 def audio_callback(indata, frames, time_info, status):
     """
     Called by sounddevice on every 512-sample audio block.
-    Extracts liquid wave breathing level and streams to Arduino.
+    Extracts MAD music state and liquid wave brightness, streaming to Arduino.
     """
     if status:
         print(f"\n[Warning] Audio Status: {status}", file=sys.stderr)
 
     now = time.time()
 
-    # 1. Process audio through liquid wave visualizer engine
+    # 1. Process audio through MAD & liquid wave visualizer engine
     metrics = analyzer.process_frame(indata, current_time=now)
     brightness = metrics['brightness']
-    is_silent = metrics['is_silent']
+    is_music_active = metrics['is_music_active']
     is_clap = metrics['is_clap']
     rms = metrics['rms']
     clap_flux = metrics['clap_flux']
@@ -55,12 +56,12 @@ def audio_callback(indata, frames, time_info, status):
     # 2. Stream real-time brightness to Arduino (0 - 255)
     arduino.send_value(brightness)
 
-    # Visual elements
-    if is_silent:
-        state_str = "[SILENCE (OFF)] "
+    # Visual status
+    if not is_music_active and brightness == 0:
+        state_str = "[NO MUSIC (OFF)]"
         wave_bar = "░" * 14
     else:
-        state_str = "[WAVE BREATHING]"
+        state_str = "[MUSIC ACTIVE]  "
         wave_bar = create_wave_bar(brightness, bar_length=14)
 
     clap_tag = "[>> CLAP PUNCH <<]" if is_clap else "                  "
@@ -81,7 +82,7 @@ def audio_callback(indata, frames, time_info, status):
 
 def main():
     print("=" * 95)
-    print("  Liquid Wave Breathing Music-Reactive Visualizer (Zero Silence + Clap Punch)")
+    print("  Music Activity Detector (MAD) & Liquid Wave Visualizer (Zero Noise Gate)")
     print("=" * 95)
     print(f"Sample Rate      : {SAMPLE_RATE} Hz | Block Size: {BLOCK_SIZE} samples (~11.6ms latency)")
     print(f"Arduino Port     : {arduino.port or 'Disconnected'} @ {SERIAL_BAUD} Baud (Stream: {SERIAL_HZ} Hz)")
@@ -93,12 +94,13 @@ def main():
         print(f"Audio Input      : Default ({e})")
 
     print("-" * 95)
-    print("Visual Response Architecture:")
-    print("  - SILENCE GATE       : Completely OFF (0) when music stops (no baseline blinking)")
-    print("  - LIQUID WAVE SMOOTH : 2nd-order sinusoidal follower (breathes smoothly like ocean waves)")
+    print("Music Activity Detection (MAD) Architecture:")
+    print("  - ADAPTIVE NOISE GATE: Learns room ambient baseline; completely OFF (0) when music stops")
+    print("  - HYSTERESIS DEBOUNCE: Rejects typing, mouse clicks, fan hum, and room acoustics")
+    print("  - LIQUID WAVE SMOOTH : Breathes smoothly in fluid sinusoidal waves during active music")
     print("  - HIGH-BEAM CLAP     : Explodes to 100% (255) on claps, settling seamlessly back to wave")
     print("-" * 95)
-    print("Listening to microphone... Play music or clap to watch the liquid wave response!")
+    print("Listening to microphone... Play music or clap to watch the MAD response!")
     print("Press Ctrl+C to stop.")
     print("-" * 95)
 

@@ -1,10 +1,10 @@
 /*
-  Arduino UNO R4 Minima - Liquid Wave Breathing + Clap Punch Visualizer
-  =====================================================================
+  Arduino UNO R4 Minima - Music Activity Detector & Liquid Wave Visualizer
+  ========================================================================
   Drives the built-in LED (Pin 13 / LED_BUILTIN) with:
-  1. Silence Gate: Completely OFF (0) when music stops.
-  2. Liquid Wave Breathing: Smooth, fluid wave transitions with zero stepping.
-  3. High-Beam Clap Punch: Instant 255 strike on claps with seamless decay back to wave.
+  1. Strict Silence Gate: 100% OFF (0) when music stops (ambient noise ignored).
+  2. Liquid Wave Breathing: Sinusoidal fluid wave during active music.
+  3. High-Beam Clap Punch: Instant 255 explosion on claps and snares.
   - 100% Non-Blocking using `millis()`.
 */
 
@@ -42,13 +42,13 @@ void loop() {
 
         if (inputBuffer == "!" || inputBuffer == "C" || inputBuffer == "K") {
           targetBrightness = 255.0;
-          currentBrightness = 255.0; // Instant jump on clap
+          currentBrightness = 255.0; // Instant punch
         } else {
           int val = inputBuffer.toInt();
           val = constrain(val, 0, 255);
           targetBrightness = (float)val;
           if (val == 255) {
-            currentBrightness = 255.0; // Instant strike
+            currentBrightness = 255.0;
           }
         }
 
@@ -67,18 +67,23 @@ void loop() {
   if (now - lastLerpTime >= 5) {
     lastLerpTime = now;
 
-    float diff = targetBrightness - currentBrightness;
-
-    if (diff > 0.0) {
-      currentBrightness += diff * 0.35f; // Fast, responsive swell
+    if (targetBrightness <= 0.5) {
+      // Rapid collapse to absolute zero in silence
+      currentBrightness *= 0.70f;
+      if (currentBrightness <= 1.0) {
+        currentBrightness = 0.0;
+        digitalWrite(LED_PIN, LOW);
+      } else {
+        analogWrite(LED_PIN, (int)currentBrightness);
+      }
     } else {
-      currentBrightness += diff * 0.10f; // Liquid-smooth wave release
-    }
-
-    if (targetBrightness <= 0.5 && currentBrightness <= 1.0) {
-      currentBrightness = 0.0;
-      digitalWrite(LED_PIN, LOW); // Absolute pure black in silence
-    } else {
+      // Active music: smooth liquid lerp
+      float diff = targetBrightness - currentBrightness;
+      if (diff > 0.0) {
+        currentBrightness += diff * 0.35f; // Fast swell
+      } else {
+        currentBrightness += diff * 0.10f; // Silky wave decay
+      }
       analogWrite(LED_PIN, (int)currentBrightness);
     }
   }

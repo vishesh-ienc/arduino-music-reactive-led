@@ -1,17 +1,24 @@
 """
-Full-Spectrum Liquid Wave Breathing & Clap Punch Visualizer
-===========================================================
-Captures the full dynamic range of music across all frequencies:
-1. Multi-Band Reactive Energy:
-   - Bass & Sub-Bass (35 - 280 Hz): Provides deep rhythmic breathing bounce.
-   - Mid-Band (300 - 4500 Hz): Follows vocals, chords, and melodic flow.
-   - High-Band (4.5 - 16 kHz): Adds crisp treble rhythm texture.
-2. Liquid Sinusoidal Wave Follower (15 - 75):
-   - 2nd-order smooth follower ensures the LED swells and breathes organically
-     like smooth ocean waves with Automatic Gain Control (AGC).
-3. High-Beam Clap Punch (255):
-   - Instant 100% explosion on handclaps, snares, and drum hits, settling
-     seamlessly back into the wave.
+Beat-Locked LED Visualizer - Rhythm-Sync + Clap Punch
+======================================================
+Designed to feel musically tight and visually satisfying:
+
+1. BEAT / KICK ONSET DETECTOR (Sub-Bass Spectral Flux):
+   - Tracks sub-bass energy flux (35 - 150 Hz) to detect kicks & drum hits.
+   - Produces a sharp high-beam BEAT PULSE (200-255) on every kick/beat onset.
+   - Beat-gated envelope: swells bright on hits, breathes smoothly between them.
+
+2. LIQUID BREATHING WAVE (20 - 80):
+   - Full-spectrum AGC follower breathes fluidly with the overall song energy.
+   - No jitter: heavy low-pass smoothing between beats.
+
+3. HIGH-BEAM CLAP/SNARE PUNCH (255):
+   - Instant 100% brightness on sharp mid-frequency transients (claps, snares).
+   - Clean 40ms hold before exponential decay back to the wave.
+
+4. FAST ARDUINO ATTACK:
+   - Python sends 255 in a single frame on any beat/clap onset.
+   - Arduino lerps at 0.6 upward so strike is visible within 10ms.
 """
 
 import time
@@ -21,168 +28,225 @@ import numpy as np
 
 class RhythmAnalyzer:
     """
-    Extracts full-spectrum liquid wave breathing and high-beam clap punches.
+    Beat-locked LED visualizer with kick onset detection, smooth wave breathing,
+    and sharp clap/snare punch at 255.
     """
 
-    def __init__(self, sample_rate=44100, block_size=512, history_len=40):
+    def __init__(self, sample_rate=44100, block_size=512, history_len=43):
         self.sample_rate = sample_rate
         self.block_size = block_size
-        self.history_len = history_len
+        self.history_len = history_len  # ~1 second of history at 43 blocks/sec
 
         self.bin_freq = sample_rate / block_size  # ~86.13 Hz per bin
 
-        # Frequency Band Bins (512-sample FFT):
-        # 1. Bass: 35 Hz - 280 Hz (bins 1 to 4)
+        # --- Frequency Band Bins ---
+        # Sub-bass / Kick drum: 35 - 150 Hz
+        self.kick_min_bin = max(1, int(35.0 / self.bin_freq))
+        self.kick_max_bin = int(150.0 / self.bin_freq) + 1
+
+        # Full bass: 35 - 280 Hz
         self.bass_min_bin = 1
         self.bass_max_bin = max(3, int(280.0 / self.bin_freq) + 1)
 
-        # 2. Mid / Clap: 300 Hz - 4500 Hz (bins 4 to 53)
-        self.mid_min_bin = max(1, int(300.0 / self.bin_freq))
-        self.mid_max_bin = int(4500.0 / self.bin_freq) + 1
+        # Mid / snare / clap: 700 - 5000 Hz
+        self.mid_min_bin = max(1, int(700.0 / self.bin_freq))
+        self.mid_max_bin = int(5000.0 / self.bin_freq) + 1
 
-        # 3. Highs / Treble: 4500 Hz - 16000 Hz (bins 53 to 186)
-        self.hihat_min_bin = int(4500.0 / self.bin_freq)
-        self.hihat_max_bin = min(int(16000.0 / self.bin_freq) + 1, block_size // 2)
+        # Highs / treble texture: 5000 - 16000 Hz
+        self.hi_min_bin = int(5000.0 / self.bin_freq)
+        self.hi_max_bin = min(int(16000.0 / self.bin_freq) + 1, block_size // 2)
 
-        # State tracking
+        # --- Previous frame spectrum for flux computation ---
         self.prev_log_spectrum = None
+        self.prev_kick_energy = 0.0
 
-        # Automatic Gain Control (AGC) tracking buffers (~2 seconds)
+        # --- AGC / Peak tracking ---
+        self.noise_floor_history = deque(maxlen=history_len * 3)  # ~3 seconds
         self.peak_history = deque(maxlen=history_len * 2)
-        self.noise_floor_history = deque(maxlen=history_len * 2)
-        self.clap_flux_history = deque(maxlen=history_len)
 
-        # Liquid wave follower states
-        self.wave_state = 0.0
-        self.envelope = 0.0
+        # --- Beat / Kick onset state ---
+        self.kick_flux_history = deque(maxlen=history_len)
+        self.last_beat_time = 0.0
+        self.beat_debounce_sec = 0.120   # Minimum 120ms between beat pulses (~max 500 BPM safety)
+        self.beat_hold_frames = 0         # Frames to hold beat brightness before decay
+
+        # --- Clap / snare state ---
+        self.clap_flux_history = deque(maxlen=history_len)
         self.last_clap_time = 0.0
-        self.clap_debounce_sec = 0.080
+        self.clap_debounce_sec = 0.090   # 90ms clap debounce
+
+        # --- Envelope state ---
+        self.wave_state = 0.0    # Background breathing level (20-80)
+        self.envelope = 0.0      # Current smoothed output brightness
 
         self.hann_window = np.hanning(block_size)
 
     def process_frame(self, indata, current_time=None):
         """
-        Processes audio block and produces liquid wave brightness (15 to 255).
+        Main processing loop. Returns brightness 0-255 and event flags.
         """
         if current_time is None:
             current_time = time.time()
 
         samples = indata.flatten()
         n_samples = len(samples)
+
         if n_samples == 0:
-            return {
-                'brightness': 0, 'is_clap': False, 'wave_level': 0,
-                'rms': 0.0, 'clap_flux': 0.0, 'bass_energy': 0.0
-            }
+            self.envelope *= 0.85
+            self.wave_state *= 0.85
+            return self._result(0, False, False)
 
-        # 1. RMS Amplitude & Crest Factor
-        rms = float(np.sqrt(np.mean(samples**2)))
+        # ------------------------------------------------------------------
+        # 1. TIME DOMAIN FEATURES
+        # ------------------------------------------------------------------
+        rms = float(np.sqrt(np.mean(samples ** 2)))
         peak = float(np.max(np.abs(samples)))
-        crest_factor = (peak / (rms + 1e-5)) if rms > 1e-5 else 0.0
+        crest_factor = peak / (rms + 1e-6)
 
-        # True digital silence gate
-        if rms < 0.001:
-            self.wave_state = max(0.0, self.wave_state * 0.80)
-            self.envelope = max(0.0, self.envelope * 0.80)
+        # Hard digital silence gate
+        if rms < 0.0008:
+            self.wave_state *= 0.82
+            self.envelope *= 0.82
             self.prev_log_spectrum = None
-            return {
-                'brightness': int(self.envelope),
-                'is_clap': False,
-                'wave_level': int(self.wave_state),
-                'rms': rms,
-                'clap_flux': 0.0,
-                'bass_energy': 0.0
-            }
+            return self._result(int(self.envelope), False, False, rms=rms)
 
-        # 2. Windowed FFT & Log-Magnitude Spectrum
-        if n_samples == self.block_size:
-            windowed = samples * self.hann_window
-        else:
-            windowed = samples * np.hanning(n_samples)
+        # ------------------------------------------------------------------
+        # 2. WINDOWED FFT
+        # ------------------------------------------------------------------
+        w = self.hann_window if n_samples == self.block_size else np.hanning(n_samples)
+        fft_c = np.fft.rfft(samples * w)
+        mag = np.abs(fft_c) / (n_samples / 2)
+        log_mag = np.log1p(20.0 * mag)
 
-        fft_complex = np.fft.rfft(windowed)
-        magnitude = np.abs(fft_complex) / (n_samples / 2)
-        log_spectrum = np.log1p(25.0 * magnitude)
+        # ------------------------------------------------------------------
+        # 3. MULTI-BAND ENERGY
+        # ------------------------------------------------------------------
+        kick_mag = mag[self.kick_min_bin : self.kick_max_bin]
+        kick_energy = float(np.sum(kick_mag ** 2))
 
-        # 3. Full-Spectrum Multi-Band Extraction
-        # Bass Energy (35 - 280 Hz)
-        bass_mag = magnitude[self.bass_min_bin : self.bass_max_bin]
-        bass_energy = float(np.sum(bass_mag**2)) * 12.0
+        bass_mag_arr = mag[self.bass_min_bin : self.bass_max_bin]
+        bass_energy = float(np.sum(bass_mag_arr ** 2)) * 10.0
 
-        # Mid-band Energy (300 - 4500 Hz)
-        mid_mag = magnitude[self.mid_min_bin : self.mid_max_bin]
-        mid_energy = float(np.sum(mid_mag**2)) * 6.0
+        mid_mag_arr = mag[self.mid_min_bin : self.mid_max_bin]
+        mid_energy = float(np.sum(mid_mag_arr ** 2)) * 5.0
 
-        # Spectral Flux across Mids and Highs
-        if self.prev_log_spectrum is not None and len(self.prev_log_spectrum) == len(log_spectrum):
-            pos_diff = np.maximum(0.0, log_spectrum - self.prev_log_spectrum)
+        hi_mag_arr = mag[self.hi_min_bin : self.hi_max_bin]
+        hi_energy = float(np.sum(hi_mag_arr ** 2)) * 3.0
+
+        # ------------------------------------------------------------------
+        # 4. SPECTRAL FLUX (frame-to-frame positive change = onset signal)
+        # ------------------------------------------------------------------
+        if self.prev_log_spectrum is not None and len(self.prev_log_spectrum) == len(log_mag):
+            pos_diff = np.maximum(0.0, log_mag - self.prev_log_spectrum)
+            kick_flux = float(np.sum(pos_diff[self.kick_min_bin : self.kick_max_bin]))
             clap_flux = float(np.sum(pos_diff[self.mid_min_bin : self.mid_max_bin]))
-            hihat_flux = float(np.sum(pos_diff[self.hihat_min_bin : self.hihat_max_bin]))
         else:
-            clap_flux = float(np.sum(log_spectrum[self.mid_min_bin : self.mid_max_bin])) * 0.5
-            hihat_flux = float(np.sum(log_spectrum[self.hihat_min_bin : self.hihat_max_bin])) * 0.5
+            kick_flux = 0.0
+            clap_flux = 0.0
 
-        self.prev_log_spectrum = log_spectrum
+        self.prev_log_spectrum = log_mag
 
-        # ----------------------------------------------------------------------
-        # 4. FULL-SPECTRUM LIQUID WAVE BREATHING (15 - 75)
-        # ----------------------------------------------------------------------
-        # Blends volume, bass bounce, melody mids, and treble texture
-        reactive_energy = (rms * 1.3) + (bass_energy * 0.6) + (mid_energy * 0.4) + (hihat_flux * 0.3)
-
+        # ------------------------------------------------------------------
+        # 5. ADAPTIVE NOISE FLOOR (AGC)
+        # ------------------------------------------------------------------
         self.noise_floor_history.append(rms)
-        self.peak_history.append(reactive_energy)
-
-        noise_floor = float(np.percentile(self.noise_floor_history, 15)) if len(self.noise_floor_history) > 6 else 0.003
-        dynamic_peak = float(np.percentile(self.peak_history, 90)) if len(self.peak_history) > 6 else 0.05
-        dynamic_peak = max(dynamic_peak, noise_floor + 0.010)
-
-        # Smooth normalized dynamic curve
-        excess = max(0.0, reactive_energy - noise_floor)
-        norm = float(np.clip(excess / (dynamic_peak - noise_floor + 1e-4), 0.0, 1.0))
-
-        # Raised-cosine wave curve mapped smoothly between 14 and 72 brightness
-        target_wave = 14.0 + 58.0 * (np.sin(np.pi * 0.5 * norm) ** 1.3)
-
-        # Asymmetrical liquid smoother (smooth natural swell, gentle wave decay)
-        if target_wave > self.wave_state:
-            self.wave_state += (target_wave - self.wave_state) * 0.22  # Smooth swell
-        else:
-            self.wave_state += (target_wave - self.wave_state) * 0.08  # Liquid decay
-
-        # ----------------------------------------------------------------------
-        # 5. HIGH-BEAM CLAP / TRANSIENT PUNCH (255)
-        # ----------------------------------------------------------------------
-        clap_med = float(np.median(self.clap_flux_history)) if len(self.clap_flux_history) >= 2 else 0.005
+        self.kick_flux_history.append(kick_flux)
         self.clap_flux_history.append(clap_flux)
+
+        noise_floor = float(np.percentile(self.noise_floor_history, 12)) if len(self.noise_floor_history) > 8 else 0.003
+
+        # ------------------------------------------------------------------
+        # 6. KICK / BEAT ONSET DETECTION
+        # Beat fires when sub-bass flux spikes well above its rolling median
+        # AND raw kick energy is high enough (ruling out mic noise).
+        # ------------------------------------------------------------------
+        kick_med = float(np.median(self.kick_flux_history)) if len(self.kick_flux_history) >= 4 else 0.001
+        kick_std = float(np.std(self.kick_flux_history)) if len(self.kick_flux_history) >= 4 else 0.001
+
+        time_since_beat = current_time - self.last_beat_time
+        is_beat = (
+            kick_flux > kick_med + 2.5 * kick_std + 0.008 and   # Significant flux spike
+            kick_energy > max(noise_floor ** 2 * 3, 0.0002) and  # Sufficient raw energy
+            time_since_beat >= self.beat_debounce_sec
+        )
+
+        # ------------------------------------------------------------------
+        # 7. CLAP / SNARE ONSET DETECTION
+        # High crest factor + strong mid-frequency flux = sharp transient.
+        # ------------------------------------------------------------------
+        clap_med = float(np.median(self.clap_flux_history)) if len(self.clap_flux_history) >= 4 else 0.005
+        clap_std = float(np.std(self.clap_flux_history)) if len(self.clap_flux_history) >= 4 else 0.002
 
         time_since_clap = current_time - self.last_clap_time
         is_clap = (
-            (clap_flux > clap_med * 2.0 + 0.020) and
-            (clap_flux >= 0.015) and
-            (crest_factor >= 2.2 or clap_flux > 0.04) and
-            (time_since_clap >= self.clap_debounce_sec) and
-            (peak >= 0.030)
+            clap_flux > clap_med + 2.8 * clap_std + 0.015 and   # Sharp mid flux spike
+            (crest_factor >= 2.5 or peak >= 0.06) and             # Transient character
+            peak >= 0.025 and
+            time_since_clap >= self.clap_debounce_sec
         )
 
+        if is_beat:
+            self.last_beat_time = current_time
         if is_clap:
             self.last_clap_time = current_time
+
+        # ------------------------------------------------------------------
+        # 8. SMOOTH BREATHING WAVE (20 - 80, follows full-spectrum energy)
+        # ------------------------------------------------------------------
+        reactive = (rms * 1.2) + (bass_energy * 0.5) + (mid_energy * 0.25) + (hi_energy * 0.15)
+        self.peak_history.append(reactive)
+        dynamic_peak = float(np.percentile(self.peak_history, 88)) if len(self.peak_history) > 8 else 0.06
+        dynamic_peak = max(dynamic_peak, noise_floor * 2 + 0.008)
+
+        excess = max(0.0, reactive - noise_floor)
+        norm = float(np.clip(excess / (dynamic_peak - noise_floor + 1e-5), 0.0, 1.0))
+        target_wave = 20.0 + 60.0 * (np.sin(np.pi * 0.5 * norm) ** 1.2)
+
+        # Tight smoother: faster attack, slower release (reduces jitter)
+        alpha_up = 0.28
+        alpha_down = 0.06   # Very slow decay = smooth, no jitter between beats
+        if target_wave > self.wave_state:
+            self.wave_state += (target_wave - self.wave_state) * alpha_up
+        else:
+            self.wave_state += (target_wave - self.wave_state) * alpha_down
+
+        # ------------------------------------------------------------------
+        # 9. BEAT-GATED ENVELOPE COMBINATOR
+        # Priority: Clap (255) > Beat Pulse (200-240) > Wave Breathing (20-80)
+        # ------------------------------------------------------------------
+        if is_clap:
+            # Instant max strike for clap/snare
             self.envelope = 255.0
             final_brightness = 255
+        elif is_beat:
+            # Sharp beat pulse: jump to 200-240 based on kick energy
+            kick_strength = float(np.clip(kick_energy / (dynamic_peak * 0.3 + 1e-5), 0.0, 1.0))
+            beat_brightness = 200.0 + 55.0 * kick_strength
+            self.envelope = beat_brightness
+            final_brightness = int(beat_brightness)
         else:
-            # Smoothly settle back into the liquid wave
+            # Smooth decay from punch / beat back into wave
             if self.envelope > self.wave_state:
-                self.envelope = max(self.wave_state, self.envelope * 0.86)
+                # Fast decay after clap/beat punch
+                self.envelope = max(self.wave_state, self.envelope * 0.84)
             else:
                 self.envelope = self.wave_state
-
             final_brightness = int(np.clip(self.envelope, 0, 255))
 
         return {
             'brightness': final_brightness,
             'is_clap': is_clap,
+            'is_beat': is_beat,
             'wave_level': int(self.wave_state),
             'rms': rms,
+            'kick_flux': kick_flux,
             'clap_flux': clap_flux,
             'bass_energy': bass_energy
+        }
+
+    def _result(self, brightness, is_clap, is_beat, rms=0.0):
+        return {
+            'brightness': brightness, 'is_clap': is_clap, 'is_beat': is_beat,
+            'wave_level': int(self.wave_state), 'rms': rms,
+            'kick_flux': 0.0, 'clap_flux': 0.0, 'bass_energy': 0.0
         }

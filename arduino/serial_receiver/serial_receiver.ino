@@ -1,13 +1,13 @@
 /*
-  Arduino UNO R4 Minima - Full-Spectrum Liquid Wave Visualizer
-  ============================================================
-  Drives the built-in LED (Pin 13 / LED_BUILTIN) with:
-  1. Liquid Wave Breathing (15 - 75): Sinusoidal fluid wave following music volume & bass groove.
-  2. High-Beam Clap Punch (255)     : Instant strike on claps and snares with silky wave decay.
-  - 100% Non-Blocking using `millis()`.
+  Arduino UNO R4 Minima - Beat-Locked Liquid Wave Visualizer
+  ===========================================================
+  Drives LED (Pin 13 / LED_BUILTIN) with:
+  1. INSTANT BEAT/CLAP ATTACK : Fast lerp (0.6) upward so 255 hits in ~10ms
+  2. SMOOTH WAVE DECAY        : Slow lerp (0.08) downward for liquid feel
+  3. 100% Non-Blocking        : Uses millis() only, no delay()
 */
 
-const int LED_PIN = LED_BUILTIN; // Built-in LED on Pin 13
+const int LED_PIN = LED_BUILTIN;
 
 float currentBrightness = 0.0;
 float targetBrightness = 0.0;
@@ -17,63 +17,42 @@ String inputBuffer = "";
 void setup() {
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LOW);
-
   Serial.begin(115200);
-  while (!Serial && millis() < 1500) {
-    ;
-  }
-
+  while (!Serial && millis() < 1500);
   inputBuffer.reserve(16);
 }
 
 void loop() {
   unsigned long now = millis();
 
-  // ==========================================================================
-  // 1. SERIAL BRIGHTNESS RECEPTION (Non-Blocking)
-  // ==========================================================================
+  // ── 1. SERIAL INPUT (non-blocking) ──────────────────────────────────────
   while (Serial.available() > 0) {
-    char inChar = (char)Serial.read();
-
-    if (inChar == '\n' || inChar == '\r') {
+    char c = (char)Serial.read();
+    if (c == '\n' || c == '\r') {
       if (inputBuffer.length() > 0) {
         inputBuffer.trim();
-
-        if (inputBuffer == "!" || inputBuffer == "C" || inputBuffer == "K") {
-          targetBrightness = 255.0;
-          currentBrightness = 255.0; // Instant strike
-        } else {
-          int val = inputBuffer.toInt();
-          val = constrain(val, 0, 255);
-          targetBrightness = (float)val;
-          if (val == 255) {
-            currentBrightness = 255.0; // Instant punch
-          }
+        int val = constrain(inputBuffer.toInt(), 0, 255);
+        targetBrightness = (float)val;
+        // Hard-set current on instant punch so it's visible immediately
+        if (val >= 200) {
+          currentBrightness = (float)val;
         }
-
         inputBuffer = "";
       }
-    } else {
-      if (isDigit(inChar) || inChar == '!' || inChar == 'C' || inChar == 'K') {
-        inputBuffer += inChar;
-      }
+    } else if (isDigit(c)) {
+      inputBuffer += c;
     }
   }
 
-  // ==========================================================================
-  // 2. CONTINUOUS LIQUID WAVE LERP (Every 5ms)
-  // ==========================================================================
-  if (now - lastLerpTime >= 5) {
+  // ── 2. LIQUID LERP (every 4ms = ~250 Hz update rate) ───────────────────
+  if (now - lastLerpTime >= 4) {
     lastLerpTime = now;
-
     float diff = targetBrightness - currentBrightness;
-
-    if (diff > 0.0) {
-      currentBrightness += diff * 0.35f; // Fast, responsive swell
+    if (diff > 0.0f) {
+      currentBrightness += diff * 0.55f;   // Fast attack (beat/clap punch visible in ~2 ticks)
     } else {
-      currentBrightness += diff * 0.10f; // Silky wave decay
+      currentBrightness += diff * 0.08f;   // Slow, silky wave decay
     }
-
     analogWrite(LED_PIN, (int)currentBrightness);
   }
 }

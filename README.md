@@ -1,21 +1,21 @@
-# Audio Tech - Auto-Calibrated Music Activity Detector & Liquid Wave Visualizer
+# Audio Tech - Full-Spectrum Liquid Wave Breathing Music Visualizer
 
 ## Overview
-This system captures live audio from your laptop microphone and drives the **Arduino UNO R4 Minima** built-in LED (`Pin 13` / `LED_BUILTIN`) with **Dynamic Ambient Noise Auto-Calibration & Statistical SNR Music Gating**:
-1. **Dynamic Noise Auto-Calibration**: Automatically measures your microphone's exact room noise floor (learning when your laptop mic sits around `Vol: 0.02`) and tracks noise variance ($\sigma$).
-2. **Statistical SNR Gate**: Requires real music to be significantly above the room baseline ($\text{Signal} > \text{Floor} \times 1.8 + 2.5\sigma$). Laptop fan hum, typing, mouse clicks, and room acoustics are **strictly locked to 0% (100% OFF)**.
-3. **Liquid Wave Breathing**: A 2nd-order sinusoidal follower ensures the LED swells and breathes like **smooth ocean waves** ($12 - 70$) during active music.
-4. **High-Beam Clap Punch ($255$)**: On handclaps and snares, the LED explodes to **$100\%$ full brightness ($255$)** and smoothly glides back into the wave.
+This system captures live audio from your laptop microphone across all frequencies and drives the **Arduino UNO R4 Minima** built-in LED (`Pin 13` / `LED_BUILTIN`) with **Full-Spectrum Liquid Wave Breathing & High-Beam Clap Punches**:
+1. **Full-Spectrum Musical Flow**: Captures Bass & Sub-Bass ($35 - 280\text{ Hz}$), Chords & Vocals ($300 - 4500\text{ Hz}$), Treble ($4.5 - 16\text{ kHz}$), and RMS volume.
+2. **Liquid Sinusoidal Wave Breathing ($15 - 75$)**: A 2nd-order smooth follower ensures the LED swells and breathes organically like **smooth ocean waves** with dynamic Automatic Gain Control (AGC).
+3. **High-Beam Clap Punch ($255$)**: On handclaps, snares, and sharp drum hits, the LED explodes to **$100\%$ full brightness ($255$)** and smoothly glides back into the wave.
 
 ---
 
-## Statistical SNR Architecture
+## Technical Architecture
 
-| Audio State | Detection Math | LED Behavior |
+| Feature | Frequency / Logic | Visual Output |
 | :--- | :--- | :--- |
-| **Room Noise / Silence** | $\text{RMS} < \text{Floor} \times 1.30 + \sigma$ | **100% OFF ($0$)** |
-| **Music Active** | $\text{RMS} \ge \text{Floor} \times 1.80 + 2.5\sigma$ with structured bass/mid energy | **Liquid Wave Breathing ($12 - 70$)** |
-| **Handclap / Snare** | Sharp mid impulse + high crest factor | **High-Beam Punch ($255$)** |
+| **Bass & Groove** | $35 - 280\text{ Hz}$ | Deep rhythmic breathing swell |
+| **Vocals & Chords** | $300 - 4500\text{ Hz}$ | Fluid melodic flow |
+| **Liquid Wave Smoother** | Asymmetrical low-pass ($\alpha_{\text{up}} = 0.22, \alpha_{\text{down}} = 0.08$) | $15 - 75$ smooth ambient wave |
+| **Clap / Snare Punch** | Sharp mid impulse + high crest factor | **$255$ (100% High Beam)** |
 
 ---
 
@@ -34,11 +34,9 @@ python main.py
 
 ### Live Terminal UI:
 ```text
-[Vol: 0.02 (Floor: 0.02)] [NO MUSIC (OFF)]   [ClapFlux: 0.06] [LED:   0/255 |░░░░░░░░░░░░░░|] [Serial: COM5 (OK)]
-[Vol: 0.05 (Floor: 0.02)] [MUSIC ACTIVE]     [ClapFlux: 0.12] [LED:  58/255 |█████░░░░░░░░░|] [>> CLAP PUNCH <<]
+[Vol: 0.04] [Bass: 0.08] [ClapFlux: 0.12] [LED:  58/255 |█████░░░░░░░░░|] [>> CLAP PUNCH <<] [Serial: COM5 (OK)]
 ```
 
 ### What You Will Observe:
-- **When no music plays**: The LED is **$100\%$ OFF (pure black)** (the terminal shows `[NO MUSIC (OFF)]`).
-- **When music starts**: The LED immediately **starts breathing in smooth sinusoidal waves**.
-- **When you clap**: The LED **explodes to 100% full brightness ($255$)** and glides smoothly back into the wave!
+- **As music plays**: The LED **swells and breathes in silky, fluid waves with the entire musical flow**.
+- **When you clap**: The LED **explodes with an instant high-beam punch ($255$)** and smoothly glides back into the wave!

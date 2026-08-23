@@ -1,9 +1,9 @@
 """
-Auto-Calibrated Music Activity Detector (MAD) & Liquid Wave Visualizer
-======================================================================
-Captures live audio from microphone, automatically learns your microphone's
-ambient noise floor (e.g. Vol ~0.02), keeps the LED 100% OFF during room noise/silence,
-generates liquid wave breathing during music, and punches to 100% (255) on claps.
+Full-Spectrum Liquid Wave Breathing Visualizer (Breathing Flow + Clap Punch)
+============================================================================
+Captures live audio from microphone, extracts multi-band reactive energy
+(Bass, Mids, Highs), generates silky sinusoidal breathing waves (15 - 75),
+and punches to 100% (255) on handclaps and snares.
 """
 
 import sys
@@ -38,40 +38,33 @@ def create_wave_bar(level_0_to_255, bar_length=14):
 def audio_callback(indata, frames, time_info, status):
     """
     Called by sounddevice on every 512-sample audio block.
-    Extracts statistical SNR music state and liquid wave brightness, streaming to Arduino.
+    Extracts full-spectrum liquid wave brightness and streams to Arduino.
     """
     if status:
         print(f"\n[Warning] Audio Status: {status}", file=sys.stderr)
 
     now = time.time()
 
-    # 1. Process audio through auto-calibrated MAD & liquid wave visualizer engine
+    # 1. Process audio through liquid wave visualizer engine
     metrics = analyzer.process_frame(indata, current_time=now)
     brightness = metrics['brightness']
-    is_music_active = metrics['is_music_active']
     is_clap = metrics['is_clap']
-    ambient_floor = metrics['ambient_floor']
     rms = metrics['rms']
+    bass = metrics['bass_energy']
     clap_flux = metrics['clap_flux']
 
     # 2. Stream real-time brightness to Arduino (0 - 255)
     arduino.send_value(brightness)
 
-    # Visual status
-    if not is_music_active and brightness == 0:
-        state_str = "[NO MUSIC (OFF)]"
-        wave_bar = "░" * 14
-    else:
-        state_str = "[MUSIC ACTIVE]  "
-        wave_bar = create_wave_bar(brightness, bar_length=14)
-
+    # Visual elements
+    wave_bar = create_wave_bar(brightness, bar_length=14)
     clap_tag = "[>> CLAP PUNCH <<]" if is_clap else "                  "
     serial_status = f"{arduino.port} (OK)" if arduino.connected else "NO SERIAL"
 
     # Single-line dynamic terminal UI
     line = (
-        f"\r[Vol: {rms:4.2f} (Floor: {ambient_floor:4.2f})] "
-        f"{state_str} "
+        f"\r[Vol: {rms:4.2f}] "
+        f"[Bass: {bass:4.2f}] "
         f"[ClapFlux: {clap_flux:4.2f}] "
         f"[LED: {brightness:3d}/255 |{wave_bar}|] "
         f"{clap_tag} "
@@ -83,7 +76,7 @@ def audio_callback(indata, frames, time_info, status):
 
 def main():
     print("=" * 95)
-    print("  Auto-Calibrated Music Activity Detector (MAD) & Liquid Wave Visualizer")
+    print("  Full-Spectrum Liquid Wave Breathing Visualizer (Breathing Waves + Clap Punch)")
     print("=" * 95)
     print(f"Sample Rate      : {SAMPLE_RATE} Hz | Block Size: {BLOCK_SIZE} samples (~11.6ms latency)")
     print(f"Arduino Port     : {arduino.port or 'Disconnected'} @ {SERIAL_BAUD} Baud (Stream: {SERIAL_HZ} Hz)")
@@ -95,13 +88,12 @@ def main():
         print(f"Audio Input      : Default ({e})")
 
     print("-" * 95)
-    print("Statistical SNR Music Activity Detection Architecture:")
-    print("  - AUTO-CALIBRATION   : Dynamically tracks your microphone's exact room noise floor")
-    print("  - STATISTICAL SNR    : Capped strictly at 100% OFF (0) during room noise / silence")
-    print("  - LIQUID WAVE SMOOTH : Breathes smoothly in fluid sinusoidal waves during active music")
+    print("Visual Response Architecture:")
+    print("  - FULL-SPECTRUM FLOW : Captures Bass, Chords, Vocals, Treble, and Reverb with dynamic AGC")
+    print("  - LIQUID WAVE SMOOTH : Breathes in continuous sinusoidal waves (15 - 75) with zero stepping")
     print("  - HIGH-BEAM CLAP     : Explodes to 100% (255) on claps, settling seamlessly back to wave")
     print("-" * 95)
-    print("Listening to microphone... Play music or clap to watch the MAD response!")
+    print("Listening to microphone... Play music or clap to watch the full-spectrum response!")
     print("Press Ctrl+C to stop.")
     print("-" * 95)
 
